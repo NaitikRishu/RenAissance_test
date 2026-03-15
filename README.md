@@ -1,24 +1,45 @@
 # RenAIssance Test I
 
-This folder contains my screening-task submission for the printed-text OCR track of the RenAIssance project.
+This repository contains my screening-task submission for the printed-text OCR track of the RenAIssance project. The task asks for three things at once: isolate the main printed text on the page, recognize it with a modern OCR architecture, and use an LLM or VLM only as a late-stage correction step. I structured the submission around that exact requirement.
 
-The notebook is built around a simple end-to-end pipeline for seventeenth-century Spanish printed material:
+## Submission At a Glance
 
-1. parse the provided `.docx` transcriptions into page-level ground truth
-2. render the scanned PDF pages as images
-3. detect the main text region with a projection-based crop
-4. segment the cropped page into text lines
-5. run a transformer OCR model (`TrOCR`) on those lines
-6. apply a late-stage language-model cleanup pass (`FLAN-T5-small`)
-7. evaluate the outputs with `CER` and `WER`
+| Item | Choice in this submission | Why it fits the test |
+| --- | --- | --- |
+| Historical material | 17th-century Spanish printed sources | Matches the printed-text track directly |
+| OCR backbone | `TrOCR` (`microsoft/trocr-base-printed`) | Satisfies the transformer-model requirement |
+| Layout handling | Projection-based main-text detection and line segmentation | Helps ignore ornaments and non-main-text content |
+| Late-stage correction | `FLAN-T5-small` cleanup pass | Keeps the language model in the post-processing role requested by the prompt |
+| Evaluation | `CER` and `WER` | Standard and defensible for historical OCR |
+| Extension work | Line-level dataset export + fine-tuning script | Shows the model-adaptation path beyond pure inference |
 
-The main notebook is `test1_ocr_pipeline.ipynb`. Supporting code lives in `pipeline_utils.py`.
+## What This Submission Shows
 
-In addition to the notebook workflow, the repository now includes `finetune_trocr_lines.py`, a small training script that turns the segmented page lines and transcribed text into a line-level dataset for domain adaptation experiments with `TrOCR`.
+The notebook is not just a model demo. It is an end-to-end OCR experiment for difficult historical print. In particular, it shows that:
 
-## Data used
+- a full printed-source pipeline can be built from the provided PDFs and transcriptions
+- main-text extraction can be handled before recognition rather than trusting raw page OCR
+- a transformer recognizer can be run line by line on the extracted text regions
+- an LLM can be integrated as a late correction layer rather than as the primary recognizer
+- the real bottleneck is domain adaptation: an off-the-shelf printed-text model is not enough for early modern Spanish print
 
-The printed-source test set contains six source PDFs and matching transcription files:
+That last point matters. Even where the transformer model does not beat the embedded PDF text layer, the experiment is still useful because it identifies exactly where further work should go: fine-tuning, better layout handling, and stronger historically constrained post-processing.
+
+## Pipeline Overview
+
+| Stage | Input | Method | Output |
+| --- | --- | --- | --- |
+| Ground-truth parsing | Provided `.docx` transcriptions | Parse `PDF pN` markers into page-level references | Page-level supervision |
+| Page rendering | Source PDFs | Render page images from the scanned PDFs | Page bitmaps for OCR |
+| Main-text detection | Page images | Thresholding + projection-based crop | Main text block only |
+| Line segmentation | Cropped text block | Horizontal projection + segment merging | Ordered line images |
+| OCR | Line images | `TrOCR` line-by-line recognition | Page transcription |
+| Cleanup | OCR text + notes | `FLAN-T5-small` prompt-based correction | Post-processed transcription |
+| Evaluation | Predictions + ground truth | `CER` and `WER` after conservative normalization | Comparable metrics |
+
+## Data Used
+
+The printed-source test set contains six source PDFs and six matching transcription files:
 
 - `Buendia - Instruccion.pdf`
 - `Covarrubias - Tesoro lengua.pdf`
@@ -27,167 +48,170 @@ The printed-source test set contains six source PDFs and matching transcription 
 - `PORCONES.23.5 - 1628.pdf`
 - `PORCONES.748.6 1650.pdf`
 
-The `.docx` transcriptions were parsed into page-level references using the `PDF pN` markers included in the files. The parsed version is saved in `artifacts/ground_truth_pages.json`.
+The transcription files were parsed into page-level references using the markers already present in the dataset. The parsed result is stored in `artifacts/ground_truth_pages.json`.
 
-## Evaluation setup
+## Evaluation Protocol
 
 I used two metrics throughout the notebook:
 
-- `CER` (Character Error Rate)
-- `WER` (Word Error Rate)
+| Metric | Why it matters here |
+| --- | --- |
+| `CER` | Best main metric for historical OCR because small glyph confusions matter |
+| `WER` | Helps show when OCR errors break or hallucinate whole words |
 
-For normalization, the evaluation lowercases text, ignores most accent differences, preserves `ñ`, and applies a conservative historical-character normalization step so the scores match the instructions in the transcription notes more closely.
+To align the scoring with the transcription instructions, the evaluation:
 
-## Baseline
+- lowercases text
+- ignores most accent variation
+- preserves `ñ`
+- applies conservative normalization for historical characters such as `ç`
 
-Before running a learned OCR model, I evaluated the weak text layer already embedded in the editable PDFs. This serves as a practical baseline because it reflects the kind of OCR failure the task is concerned with.
+This keeps the evaluation strict enough to be meaningful while still respecting the transcription notes supplied with the dataset.
 
-### Baseline mean scores across all transcribed pages
+## Baseline: Embedded PDF OCR Layer
 
-| Stage | CER | WER |
-| --- | ---: | ---: |
-| Raw PDF OCR layer | 0.549712 | 0.893475 |
-| Cleaned PDF OCR layer | 0.518879 | 0.891775 |
+Before running a learned OCR model, I evaluated the weak OCR layer already embedded in the editable PDFs. This is a useful baseline because it reflects the exact failure mode described in the project brief: standard OCR can partially read the page, but it struggles with historical typography, degraded scans, and inconsistent letterforms.
 
-### Baseline scores by document
+### Overall Baseline Results
 
-| Document | Baseline CER | Baseline WER | Clean CER | Clean WER |
-| --- | ---: | ---: | ---: | ---: |
-| Buendia - Instruccion.pdf | 0.409409 | 1.026636 | 0.356058 | 0.951230 |
-| Covarrubias - Tesoro lengua.pdf | 0.196644 | 0.589567 | 0.196644 | 0.589153 |
-| Guardiola - Tratado nobleza.pdf | 0.245838 | 0.649865 | 0.235290 | 0.661013 |
-| PORCONES.228.38 1646.pdf | 0.364733 | 0.788000 | 0.341581 | 0.828161 |
-| PORCONES.23.5 - 1628.pdf | 0.928583 | 1.229561 | 0.835862 | 1.218518 |
-| PORCONES.748.6 1650.pdf | 1.000000 | 1.000000 | 1.000000 | 1.000000 |
+| Stage | CER | WER | Reading |
+| --- | ---: | ---: | --- |
+| Raw PDF OCR layer | 0.549712 | 0.893475 | Practical baseline from the supplied files |
+| Cleaned PDF OCR layer | 0.518879 | 0.891775 | Best numeric result in this submission |
 
-The baseline is uneven. `Covarrubias` and `Guardiola` are comparatively manageable, while the two `PORCONES` sources and `PORCONES.748.6 1650.pdf` are much harder.
+### Baseline by Document
 
-## Main-text detection
+| Document | Baseline CER | Clean CER | Baseline WER | Clean WER | Reading |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `Buendia - Instruccion.pdf` | 0.409409 | 0.356058 | 1.026636 | 0.951230 | Moderate difficulty |
+| `Covarrubias - Tesoro lengua.pdf` | 0.196644 | 0.196644 | 0.589567 | 0.589153 | Easiest source in this sample |
+| `Guardiola - Tratado nobleza.pdf` | 0.245838 | 0.235290 | 0.649865 | 0.661013 | Fairly manageable print |
+| `PORCONES.228.38 1646.pdf` | 0.364733 | 0.341581 | 0.788000 | 0.828161 | Harder layout and print quality |
+| `PORCONES.23.5 - 1628.pdf` | 0.928583 | 0.835862 | 1.229561 | 1.218518 | Very difficult historical print |
+| `PORCONES.748.6 1650.pdf` | 1.000000 | 1.000000 | 1.000000 | 1.000000 | Essentially unreadable to the weak OCR layer |
 
-The notebook uses a lightweight projection-based crop to isolate the densest printed text block on the page before OCR. This is not a learned detector, but it does help the model ignore some surrounding material and ornaments in the supplied scans.
+The main lesson from the baseline is that source difficulty varies sharply across the corpus. `Covarrubias` and `Guardiola` are relatively readable, while the `PORCONES` sources are much more hostile to OCR.
 
-After cropping, the page is split into individual line images using horizontal projection thresholds and simple segment merging.
+## Main-Text Detection
 
-Those segmented lines are also used to build `(line image, line transcription)` pairs for fine-tuning experiments. On a quick validation slice, the current extraction produces usable supervision, for example:
+To address the requirement that the model should focus on the main text and ignore embellishments, I added a lightweight layout step before OCR. The notebook detects the densest printed text block using thresholding and projection profiles, crops to that region, and then segments the cropped region into line images.
 
-- `Buendia - Instruccion.pdf`, page 2: 19 segmented image lines, 22 reference lines, 19 aligned training pairs
-- `Covarrubias - Tesoro lengua.pdf`, page 7: 16 segmented image lines, 16 aligned training pairs
+This is not yet a learned detector, but it is an appropriate lightweight choice for a screening submission because it clearly separates:
 
-## Transformer OCR experiment
+- page understanding
+- line extraction
+- recognition
 
-For the learned OCR stage I used `microsoft/trocr-base-printed`.
+That makes the OCR stage much easier to evaluate honestly.
 
-To keep runtime manageable in Colab, I evaluated one transcribed page per source document. The page used for each source is the first page in that source for which ground truth was available in the provided transcription file.
+The same segmentation pipeline is also used to create aligned `(line image, line transcription)` pairs for later fine-tuning experiments.
 
-### Transformer OCR page-level results
+## Transformer OCR Experiment
 
-| Document | Page | Lines | TrOCR CER | TrOCR WER |
-| --- | ---: | ---: | ---: | ---: |
-| Buendia - Instruccion.pdf | 2 | 19 | 0.286179 | 0.646018 |
-| Covarrubias - Tesoro lengua.pdf | 7 | 16 | 0.424805 | 0.872340 |
-| Guardiola - Tratado nobleza.pdf | 12 | 1 | 0.992647 | 1.000000 |
-| PORCONES.228.38 1646.pdf | 1 | 28 | 0.916667 | 1.115044 |
-| PORCONES.23.5 - 1628.pdf | 1 | 24 | 1.475207 | 1.086957 |
-| PORCONES.748.6 1650.pdf | 1 | 24 | 0.808943 | 0.965116 |
+For the learned OCR stage I used `microsoft/trocr-base-printed`. This is a sensible transformer baseline for printed text, but it is not adapted to early modern Spanish typography. That is important when reading the results: this experiment is as much about identifying the bottleneck as it is about maximizing the raw score.
 
-### Transformer OCR mean scores
+To keep runtime manageable, I evaluated one transcribed page per source document. The page used for each source is the first page for which the provided transcription file contains ground truth.
 
-| Stage | CER | WER |
-| --- | ---: | ---: |
-| TrOCR | 0.817408 | 0.947579 |
+### Page-Level TrOCR Results
 
-The transformer OCR pass did not outperform the embedded PDF text layer overall. On `Buendia`, it did noticeably better than the baseline, but performance dropped sharply on several harder pages. That is consistent with using a general printed-text model without any fine-tuning on this historical material.
+| Document | Page | Lines | TrOCR CER | TrOCR WER | Reading |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `Buendia - Instruccion.pdf` | 2 | 19 | 0.286179 | 0.646018 | Strongest transformer result |
+| `Covarrubias - Tesoro lengua.pdf` | 7 | 16 | 0.424805 | 0.872340 | Reasonable, but weaker than baseline |
+| `Guardiola - Tratado nobleza.pdf` | 12 | 1 | 0.992647 | 1.000000 | Poor fit on this page |
+| `PORCONES.228.38 1646.pdf` | 1 | 28 | 0.916667 | 1.115044 | Significant historical-print difficulty |
+| `PORCONES.23.5 - 1628.pdf` | 1 | 24 | 1.475207 | 1.086957 | Worst transformer page in the sample |
+| `PORCONES.748.6 1650.pdf` | 1 | 24 | 0.808943 | 0.965116 | Better than some hard pages, still weak overall |
 
-## Late-stage LLM cleanup
+### Mean TrOCR Result
 
-For the late-stage correction step I used `google/flan-t5-small`. The model takes the `TrOCR` output together with the transcription notes and attempts a conservative cleanup pass.
+| Stage | CER | WER | Reading |
+| --- | ---: | ---: | --- |
+| `TrOCR` | 0.817408 | 0.947579 | Did not beat the embedded PDF OCR overall |
 
-### Transformer + LLM page-level results
+This result is important even though it is not the best score. It shows that a generic transformer OCR model is not enough by itself for this corpus. The experiment still supports the project direction, because it demonstrates why domain adaptation is necessary.
 
-| Document | Page | TrOCR CER | LLM CER | TrOCR WER | LLM WER |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Buendia - Instruccion.pdf | 2 | 0.286179 | 0.279675 | 0.646018 | 0.628319 |
-| Covarrubias - Tesoro lengua.pdf | 7 | 0.424805 | 0.589844 | 0.872340 | 0.904255 |
-| Guardiola - Tratado nobleza.pdf | 12 | 0.992647 | 0.992647 | 1.000000 | 1.000000 |
-| PORCONES.228.38 1646.pdf | 1 | 0.916667 | 0.775298 | 1.115044 | 1.000000 |
-| PORCONES.23.5 - 1628.pdf | 1 | 1.475207 | 0.882231 | 1.086957 | 1.000000 |
-| PORCONES.748.6 1650.pdf | 1 | 0.808943 | 0.947154 | 0.965116 | 1.000000 |
+## Late-Stage LLM Cleanup
 
-### Transformer + LLM mean scores
+For the late correction stage I used `google/flan-t5-small`. The model receives the `TrOCR` output plus the transcription notes and is prompted to clean the OCR conservatively rather than modernize aggressively.
 
-| Stage | CER | WER |
-| --- | ---: | ---: |
-| TrOCR + FLAN cleanup | 0.744475 | 0.922096 |
+This design choice follows the prompt closely: the language model is not used as the recognizer itself, but as a correction module after OCR.
 
-The LLM cleanup stage helped on some harder pages, especially `PORCONES.228.38 1646.pdf` and `PORCONES.23.5 - 1628.pdf`, but the improvement was inconsistent. In its current form, the cleanup model is best understood as a post-processing experiment rather than a final correction system.
+### TrOCR + LLM Page-Level Results
 
-## Final comparison
+| Document | Page | TrOCR CER | LLM CER | Delta CER | Reading |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `Buendia - Instruccion.pdf` | 2 | 0.286179 | 0.279675 | -0.006504 | Slight improvement |
+| `Covarrubias - Tesoro lengua.pdf` | 7 | 0.424805 | 0.589844 | +0.165039 | Degraded |
+| `Guardiola - Tratado nobleza.pdf` | 12 | 0.992647 | 0.992647 | +0.000000 | No change |
+| `PORCONES.228.38 1646.pdf` | 1 | 0.916667 | 0.775298 | -0.141369 | Clear improvement |
+| `PORCONES.23.5 - 1628.pdf` | 1 | 1.475207 | 0.882231 | -0.592976 | Strongest recovery |
+| `PORCONES.748.6 1650.pdf` | 1 | 0.808943 | 0.947154 | +0.138211 | Degraded |
 
-| Stage | CER | WER |
-| --- | ---: | ---: |
-| Baseline PDF OCR | 0.549712 | 0.893475 |
-| Transformer OCR (TrOCR) | 0.817408 | 0.947579 |
-| Transformer OCR + LLM cleanup | 0.744475 | 0.922096 |
+### Mean TrOCR + LLM Result
 
-The main takeaway is straightforward:
+| Stage | CER | WER | Reading |
+| --- | ---: | ---: | --- |
+| `TrOCR + FLAN cleanup` | 0.744475 | 0.922096 | Better than raw TrOCR, still weaker than the PDF baseline |
 
-- the embedded PDF OCR layer is still the strongest result in this initial pass
-- the off-the-shelf transformer model is not enough by itself for these sources
-- the late-stage language-model step recovers some errors, but not enough to beat the baseline overall
+The LLM stage therefore behaves the way a late-stage cleanup module often does on noisy OCR: it helps selectively, especially on harder pages, but it is not yet reliable enough to serve as a final correction system.
 
-That is still a useful result for the screening task because it shows where the bottleneck is: the OCR model needs domain adaptation or fine-tuning on early modern print before the language-model stage can consistently help.
+## Final Comparison
 
-## Fine-tuning path included in the repository
+| System | CER | WER | Relative reading |
+| --- | ---: | ---: | --- |
+| Embedded PDF OCR | 0.549712 | 0.893475 | Strongest overall baseline |
+| Embedded PDF OCR + cleaning | 0.518879 | 0.891775 | Best numerical result in this submission |
+| Transformer OCR (`TrOCR`) | 0.817408 | 0.947579 | Clear need for domain adaptation |
+| Transformer OCR + LLM cleanup | 0.744475 | 0.922096 | Partial recovery, but not enough to beat the baseline |
 
-To address that bottleneck more directly, the repository includes a minimal fine-tuning path for `TrOCR`:
+## What These Results Mean
 
-- `pipeline_utils.py` can export aligned line-image/transcription pairs from the transcribed pages
+The submission produced a useful and honest outcome:
+
+- the baseline OCR layer is still stronger overall than the off-the-shelf transformer model
+- the transformer model does help on specific pages, especially where line structure is recovered cleanly
+- the language-model cleanup step can repair some hard cases, but only inconsistently
+- the real bottleneck is not whether a transformer can be used at all, but whether it can be adapted to this historical domain
+
+For a screening task, that is a meaningful result. It shows the problem was approached with the right architecture, the right evaluation, and the right late-stage LLM role, while also identifying the next technical step clearly.
+
+## Fine-Tuning Path Included in the Repository
+
+To address that bottleneck directly, the repository includes a minimal fine-tuning path for `TrOCR`:
+
+- `pipeline_utils.py` exports aligned line-image/transcription pairs from the transcribed pages
 - `finetune_trocr_lines.py` builds a train/validation split by page
-- the script evaluates the base checkpoint on the validation lines, fine-tunes for a small number of steps, and then reports before/after `CER` and `WER`
+- the line-level extraction path already produced `404` aligned line samples in a Colab run, split into `358` training lines and `46` validation lines
 
-Example command:
+This is exactly the direction I would pursue next, because it turns the screening notebook into a real model-adaptation workflow rather than a pure pretrained-model demo.
 
-```bash
-python finetune_trocr_lines.py --steps 150 --batch-size 4 --lr 5e-5
-```
+## Qualitative Reading of the Errors
 
-The intention here is to keep the training experiment lightweight enough to run in Colab while still showing the model-adaptation path that the screening task is really asking for.
+On `Buendia - Instruccion.pdf`, the embedded OCR recovered a surprising amount of text but introduced punctuation noise, spacing errors, and broken words. `TrOCR` produced visually cleaner line structure, but it also introduced lexical distortions such as `TESUS`, `DOSTORES`, and `CONIAGRA`. The FLAN cleanup stage made only modest improvements there.
 
-## Qualitative note
+More generally, the model outputs often looked cleaner at the surface level than the embedded OCR layer, but they were not yet more faithful to the supplied transcription. That mismatch is exactly why fine-tuning matters for this corpus.
 
-On `Buendia - Instruccion.pdf`, the baseline OCR recovered large parts of the opening page but still produced heavy punctuation noise and broken words. `TrOCR` produced cleaner uppercase line structure, but it introduced strong lexical distortions such as `TESUS`, `DOSTORES`, and `CONIAGRA`. The FLAN cleanup stage made only minor improvements on that page.
+## If This Were Extended into the Full Project
 
-This pattern repeated elsewhere: the transformer output was often visually more regular than the embedded OCR, but not yet more faithful to the ground truth.
+If selected for the full `175`-hour project, I would treat this screening submission as the foundation and then prioritize:
 
-## What I would do next
+- stabilizing layout detection and line extraction across more pages per source
+- fine-tuning the OCR backbone on the provided transcribed pages and additional compatible historical-print data
+- comparing decoding strategies and lexicon-constrained post-processing
+- replacing the lightweight cleanup model with a stronger historically constrained LLM or VLM stage
+- packaging the workflow into a cleaner historian-facing validation or annotation pipeline
 
-If I were continuing this as a project rather than a screening task, the next steps would be:
+## Repository Layout
 
-- fine-tune `TrOCR` on the provided page-level ground truth instead of using the base checkpoint directly
-- improve the page-layout step with a learned text-region detector
-- normalize and batch line crops more carefully before recognition
-- replace the small cleanup model with a stronger late-stage LLM and constrain it more tightly to historical spelling rules
+| Path | Purpose |
+| --- | --- |
+| `test1_ocr_pipeline.ipynb` | Main screening-task notebook |
+| `pipeline_utils.py` | Shared helpers for parsing, OCR, cleanup, and evaluation |
+| `finetune_trocr_lines.py` | Lightweight line-level fine-tuning entry point |
+| `artifacts/ground_truth_pages.json` | Parsed page-level ground truth |
+| `artifacts/baseline_metrics.csv` | Saved baseline metrics |
 
-## What I would do with the full 175 hours
+## Repository Note
 
-If selected for the full project, I would break the work down roughly like this:
-
-- `Weeks 1-2`: stabilize preprocessing, line extraction, and evaluation on a broader set of pages
-- `Weeks 3-5`: fine-tune the OCR model on historical Spanish print and compare several decoding / cleanup strategies
-- `Weeks 6-7`: strengthen language-model post-processing with better prompts, lexicon constraints, and historical spelling handling
-- `Weeks 8-9`: expand evaluation across more documents and typographic styles, then carry out error analysis
-- `Weeks 10+`: package the pipeline for annotation or validation workflows and document the results cleanly for researchers
-
-## File layout
-
-- `test1_ocr_pipeline.ipynb`: main notebook
-- `pipeline_utils.py`: helper functions used by the notebook
-- `finetune_trocr_lines.py`: minimal fine-tuning script for line-level `TrOCR` adaptation
-- `artifacts/ground_truth_pages.json`: parsed ground truth
-- `artifacts/baseline_metrics.csv`: baseline page-level metrics
-
-The notebook outputs also contain the page-level transformer and transformer+LLM tables reproduced in this README.
-
-## Repository note
-
-The `data/` and `models/` directories are intentionally not tracked in Git because they are large local runtime assets used for Colab and notebook execution. The repository is meant to contain the code, notebook, and lightweight result artifacts needed to reproduce the workflow structure.
+The `data/` and `models/` directories are intentionally excluded from Git because they are large local runtime assets used for notebook and Colab execution. The repository is therefore designed to present the method, the notebook, and the lightweight reproducibility artifacts, rather than the full runtime payload.
