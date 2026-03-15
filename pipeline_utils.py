@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
+import csv
 import json
 import re
 import unicodedata
@@ -273,6 +274,147 @@ def segment_text_lines(
     return line_images
 
 
+def split_reference_lines(reference_text: str) -> list[str]:
+    lines = []
+    for raw_line in reference_text.splitlines():
+        cleaned = re.sub(r"\s+", " ", raw_line).strip()
+        if cleaned:
+            lines.append(cleaned)
+    return lines
+
+
+def extract_line_training_pairs(
+    pdf_path: Path,
+    page_num: int,
+    reference_text: str,
+    zoom: float = 2.0,
+) -> dict[str, object]:
+    page_image = render_pdf_page(pdf_path, page_num, zoom=zoom)
+    crop_box = detect_main_text_region(page_image)
+    cropped = page_image.crop(crop_box)
+    image_lines = segment_text_lines(cropped)
+    reference_lines = split_reference_lines(reference_text)
+
+    paired_count = min(len(image_lines), len(reference_lines))
+    pairs = [
+        {
+            "line_index": idx,
+            "image": image_lines[idx],
+            "text": reference_lines[idx],
+        }
+        for idx in range(paired_count)
+    ]
+    return {
+        "pdf_path": pdf_path,
+        "page_num": page_num,
+        "crop_box": crop_box,
+        "num_image_lines": len(image_lines),
+        "num_reference_lines": len(reference_lines),
+        "paired_count": paired_count,
+        "pairs": pairs,
+    }
+
+
+def build_line_level_dataset(
+    ground_truth: dict[str, dict[str, object]] | None = None,
+    page_specs: list[dict[str, object]] | None = None,
+    zoom: float = 2.0,
+) -> pd.DataFrame:
+    if ground_truth is None:
+        ground_truth = build_ground_truth()
+
+    if page_specs is None:
+        page_specs = []
+        for document, record in sorted(ground_truth.items()):
+            for page_num, reference in record["pages"].items():
+                page_specs.append(
+                    {
+                        "document": document,
+                        "pdf_path": record["pdf_path"],
+                        "page_num": page_num,
+                        "reference": reference,
+                    }
+                )
+
+    rows = []
+    for spec in page_specs:
+        pdf_path = Path(spec["pdf_path"])
+        page_num = int(spec["page_num"])
+        reference = str(spec["reference"])
+        extracted = extract_line_training_pairs(pdf_path, page_num, reference, zoom=zoom)
+        for pair in extracted["pairs"]:
+            rows.append(
+                {
+                    "document": pdf_path.name,
+                    "page": page_num,
+                    "line_index": pair["line_index"],
+                    "text": pair["text"],
+                    "image": pair["image"],
+                    "num_image_lines": extracted["num_image_lines"],
+                    "num_reference_lines": extracted["num_reference_lines"],
+                    "paired_count": extracted["paired_count"],
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def export_line_dataset(
+    output_dir: Path,
+    ground_truth: dict[str, dict[str, object]] | None = None,
+    page_specs: list[dict[str, object]] | None = None,
+    zoom: float = 2.0,
+) -> tuple[pd.DataFrame, Path]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    images_dir = output_dir / "line_images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+
+    df = build_line_level_dataset(
+        ground_truth=ground_truth,
+        page_specs=page_specs,
+        zoom=zoom,
+    )
+
+    manifest_rows = []
+    for row in df.to_dict("records"):
+        image_name = (
+            f"{Path(row['document']).stem.replace(' ', '_')}"
+            f"_p{int(row['page']):03d}"
+            f"_l{int(row['line_index']):03d}.png"
+        )
+        image_path = images_dir / image_name
+        row["image"].save(image_path)
+        manifest_rows.append(
+            {
+                "document": row["document"],
+                "page": row["page"],
+                "line_index": row["line_index"],
+                "text": row["text"],
+                "image_path": str(image_path),
+                "num_image_lines": row["num_image_lines"],
+                "num_reference_lines": row["num_reference_lines"],
+                "paired_count": row["paired_count"],
+            }
+        )
+
+    manifest_path = output_dir / "line_manifest.csv"
+    with manifest_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(manifest_rows[0].keys()) if manifest_rows else [
+            "document",
+            "page",
+            "line_index",
+            "text",
+            "image_path",
+            "num_image_lines",
+            "num_reference_lines",
+            "paired_count",
+        ])
+        writer.writeheader()
+        writer.writerows(manifest_rows)
+
+    exported_df = pd.DataFrame(manifest_rows)
+    return exported_df, manifest_path
+
+
 def extract_pdf_text_page(pdf_path: Path, page_num: int) -> str:
     doc = fitz.open(pdf_path)
     return doc[page_num - 1].get_text("text")
@@ -468,6 +610,19 @@ def run_transformer_pipeline_on_pages(
             }
         )
     return pd.DataFrame(rows)
+
+
+def summarize_line_dataset(manifest_df: pd.DataFrame) -> pd.DataFrame:
+    if manifest_df.empty:
+        return pd.DataFrame()
+    return (
+        manifest_df.groupby("document")
+        .agg(
+            pages=("page", "nunique"),
+            lines=("line_index", "count"),
+        )
+        .reset_index()
+    )
 
 
 def evaluate_baseline_and_lexicon(

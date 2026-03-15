@@ -14,6 +14,8 @@ The notebook is built around a simple end-to-end pipeline for seventeenth-centur
 
 The main notebook is `test1_ocr_pipeline.ipynb`. Supporting code lives in `pipeline_utils.py`.
 
+In addition to the notebook workflow, the repository now includes `finetune_trocr_lines.py`, a small training script that turns the segmented page lines and transcribed text into a line-level dataset for domain adaptation experiments with `TrOCR`.
+
 ## Data used
 
 The printed-source test set contains six source PDFs and matching transcription files:
@@ -65,6 +67,11 @@ The baseline is uneven. `Covarrubias` and `Guardiola` are comparatively manageab
 The notebook uses a lightweight projection-based crop to isolate the densest printed text block on the page before OCR. This is not a learned detector, but it does help the model ignore some surrounding material and ornaments in the supplied scans.
 
 After cropping, the page is split into individual line images using horizontal projection thresholds and simple segment merging.
+
+Those segmented lines are also used to build `(line image, line transcription)` pairs for fine-tuning experiments. On a quick validation slice, the current extraction produces usable supervision, for example:
+
+- `Buendia - Instruccion.pdf`, page 2: 19 segmented image lines, 22 reference lines, 19 aligned training pairs
+- `Covarrubias - Tesoro lengua.pdf`, page 7: 16 segmented image lines, 16 aligned training pairs
 
 ## Transformer OCR experiment
 
@@ -130,6 +137,22 @@ The main takeaway is straightforward:
 
 That is still a useful result for the screening task because it shows where the bottleneck is: the OCR model needs domain adaptation or fine-tuning on early modern print before the language-model stage can consistently help.
 
+## Fine-tuning path included in the repository
+
+To address that bottleneck more directly, the repository includes a minimal fine-tuning path for `TrOCR`:
+
+- `pipeline_utils.py` can export aligned line-image/transcription pairs from the transcribed pages
+- `finetune_trocr_lines.py` builds a train/validation split by page
+- the script evaluates the base checkpoint on the validation lines, fine-tunes for a small number of steps, and then reports before/after `CER` and `WER`
+
+Example command:
+
+```bash
+python finetune_trocr_lines.py --steps 150 --batch-size 4 --lr 5e-5
+```
+
+The intention here is to keep the training experiment lightweight enough to run in Colab while still showing the model-adaptation path that the screening task is really asking for.
+
 ## Qualitative note
 
 On `Buendia - Instruccion.pdf`, the baseline OCR recovered large parts of the opening page but still produced heavy punctuation noise and broken words. `TrOCR` produced cleaner uppercase line structure, but it introduced strong lexical distortions such as `TESUS`, `DOSTORES`, and `CONIAGRA`. The FLAN cleanup stage made only minor improvements on that page.
@@ -145,10 +168,21 @@ If I were continuing this as a project rather than a screening task, the next st
 - normalize and batch line crops more carefully before recognition
 - replace the small cleanup model with a stronger late-stage LLM and constrain it more tightly to historical spelling rules
 
+## What I would do with the full 175 hours
+
+If selected for the full project, I would break the work down roughly like this:
+
+- `Weeks 1-2`: stabilize preprocessing, line extraction, and evaluation on a broader set of pages
+- `Weeks 3-5`: fine-tune the OCR model on historical Spanish print and compare several decoding / cleanup strategies
+- `Weeks 6-7`: strengthen language-model post-processing with better prompts, lexicon constraints, and historical spelling handling
+- `Weeks 8-9`: expand evaluation across more documents and typographic styles, then carry out error analysis
+- `Weeks 10+`: package the pipeline for annotation or validation workflows and document the results cleanly for researchers
+
 ## File layout
 
 - `test1_ocr_pipeline.ipynb`: main notebook
 - `pipeline_utils.py`: helper functions used by the notebook
+- `finetune_trocr_lines.py`: minimal fine-tuning script for line-level `TrOCR` adaptation
 - `artifacts/ground_truth_pages.json`: parsed ground truth
 - `artifacts/baseline_metrics.csv`: baseline page-level metrics
 
